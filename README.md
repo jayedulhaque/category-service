@@ -48,6 +48,97 @@ npm run dev
 
 Requires MongoDB and Redis running locally with matching env vars.
 
+## Database Schema (MongoDB)
+
+### What is MongoDB used for here?
+
+MongoDB is the **primary data store** for this service. Category records are persisted as JSON-like **documents** inside a **collection**. The app connects via Mongoose (ODM) using:
+
+```
+mongodb://mongodb:27017/category_db
+```
+
+| MongoDB term | In this project |
+|--------------|-----------------|
+| Database | `category_db` |
+| Collection | `categories` (Mongoose pluralizes model `Category`) |
+| Document | One category row (e.g. Electronics, Phones) |
+| ODM | Mongoose — defines schema, validation, and indexes in TypeScript |
+
+Unlike SQL tables with fixed columns, MongoDB stores flexible documents. Here we use a **defined schema** in [`src/models/Category.ts`](src/models/Category.ts) so every category has consistent fields and indexes.
+
+### Category document schema
+
+| Field | Type | Required | Indexed | Description |
+|-------|------|----------|---------|-------------|
+| `_id` | ObjectId | auto | yes (default) | Unique document ID (exposed as GraphQL `id`) |
+| `name` | String | yes | yes, **unique** | Globally unique category name |
+| `parentId` | ObjectId \| null | no | yes | Reference to immediate parent category; `null` for root |
+| `path` | String | yes | yes | Materialized path string (see below) |
+| `isActive` | Boolean | no (default `true`) | yes | Soft-active flag; cascade deactivation sets this to `false` |
+| `createdAt` | Date | auto | no | Set by Mongoose `timestamps` |
+| `updatedAt` | Date | auto | no | Set by Mongoose `timestamps` |
+
+### Materialized path (`path` field)
+
+Each category stores its full ancestry as a comma-delimited string:
+
+| Category | `parentId` | `path` |
+|----------|------------|--------|
+| Electronics (root) | `null` | `,Electronics,` |
+| Phones | Electronics `_id` | `,Electronics,Phones,` |
+| Smartphones | Phones `_id` | `,Electronics,Phones,Smartphones,` |
+
+**Why both `parentId` and `path`?**
+
+- `parentId` — quick lookup of the **immediate parent** (used by GraphQL `parent` resolver)
+- `path` — efficient **subtree operations** (deactivate/delete all descendants via regex prefix match)
+
+### Example MongoDB document
+
+```json
+{
+  "_id": "6a16a85f9120a2aef584c254",
+  "name": "Phones",
+  "parentId": "6a16a8419120a2aef584c251",
+  "path": ",Electronics,Phones,",
+  "isActive": true,
+  "createdAt": "2026-06-06T10:30:00.000Z",
+  "updatedAt": "2026-06-06T10:30:00.000Z"
+}
+```
+
+### Indexes
+
+| Index | Purpose |
+|-------|---------|
+| Unique on `name` | Enforces globally unique category names |
+| Index on `parentId` | Fast parent lookups |
+| Index on `path` | Fast subtree queries and sorting by tree order |
+| Index on `isActive` | Filter active/inactive categories |
+
+### How subtree operations use `path`
+
+When `deactivateCategory` runs on Electronics, MongoDB executes one update matching all documents whose `path` starts with `,Electronics,`:
+
+```
+path matches ^,Electronics,
+  → Electronics
+  → Phones
+  → Smartphones
+  → (any deeper descendants)
+```
+
+All matched documents get `isActive: false` in a single `updateMany` operation.
+
+### Inspect data in MongoDB (optional)
+
+With Docker running:
+
+```bash
+docker compose exec mongodb mongosh category_db --eval "db.categories.find().pretty()"
+```
+
 ## GraphQL API
 
 ### Queries
